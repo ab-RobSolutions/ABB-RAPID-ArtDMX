@@ -1,0 +1,300 @@
+MODULE ArtNet(SYSMODULE,NOVIEW)
+    !
+    !*****************************************************************
+    ! Module: ArtNet(SYSMODULE,NOVIEW)                               *
+    !                                                                *
+    ! Description:                                                   *
+    !   Provides native Art-Net communication for ABB robot          *
+    !   controllers using UDP socket messaging.                      *
+    !                                                                *
+    ! Features:                                                      *
+    !   - Direct transmission of ArtDMX packets                      *
+    !   - Support for up to 512 DMX channels per packet              *
+    !   - Individual DMX channel configuration                       *
+    !   - 15-bit Art-Net Port-Address support                        *
+    !   - Configurable destination IP address                        *
+    !   - No external middleware required                            *
+    !                                                                *
+    ! Requirements:                                                  *
+    !   - UDP socket messaging support (Option PC-Interface for some *
+    !   controllers)                                                 *
+    !   - Network access to an Art-Net receiver                      *
+    !                                                                *
+    ! Protocol: Art-Net / ArtDMX                                     *
+    ! UDP Port: 6454                                                 *
+    !                                                                *
+    ! Author: ab_RobSolutions                                        *
+    ! Version:  1.0.0                                                *
+    !*****************************************************************
+    !
+    CONST num ArtNetPort:=6454;
+    VAR socketdev ArtNetSocket;
+    CONST num ArtNetMaxChannels:=512;
+    CONST num ArtNetHeaderSize:=18;
+    VAR byte ArtNetSequence:=0;
+    VAR byte ArtNetChannels{512};
+    PERS string ArtNetIpAdress:="";
+    CONST byte ArtNetHeader{18}:=[
+    65,114,116,45,78,101,116,0,
+    0,80,
+    0,14,
+    0,
+    0,
+    0,0,
+    2,0
+    ];
+    VAR byte ArtNetPacket{530};
+    CONST num ArtNetMaxUniverse:=32767;
+    CONST num ArtNetMinUniverse:=0;
+    CONST num ArtNetOffsetHeaders:=18;
+    CONST num ArtNetIndexUniverse1:=15;
+    CONST num ArtNetIndexUniverse2:=16;
+    !
+    PROC ArtNet_Init(string IpAdress)
+        SocketCreate ArtNetSocket\UDP;
+        ArtNetIpAdress:=IpAdress;
+    ENDPROC
+
+    !
+    !***********************************************************
+    ! Procedure: ArtNet_Close
+    !
+    ! Description:
+    !   Closes the Art-Net UDP socket and releases the
+    !   associated communication resources.
+    !
+    ! Notes:
+    !   Closing the socket does not reset the DMX output
+    !   values of the receiving device.
+    !***********************************************************
+    !
+    PROC ArtNet_Close()
+        SocketClose ArtNetSocket;
+    ENDPROC
+
+    !
+    !***********************************************************
+    ! Procedure: ArtNet_SetChannel
+    !
+    ! Description:
+    !   Sets the value of an individual DMX channel in the
+    !   internal channel buffer.
+    !
+    ! Channel range: 1 - 512
+    ! Value range:   0 - 255
+    !
+    ! Notes:
+    !   This procedure does not transmit an ArtDMX packet.
+    !   Call ArtNet_Send to transmit the updated channel data.
+    !***********************************************************
+    !
+    PROC ArtNet_SetChannel(num Channel,num Value)
+        VAR num nPZ:=1;
+        IF Channel<1 OR Channel>512 THEN
+            TPErase;
+            TPWrite "Wrong DMX-Channel!";
+            TPWrite "Channel must be bigger or equal 1 and smaller or equal 512!";
+            WaitUntil FALSE;
+        ENDIF
+        TryInt Channel;
+        nPZ:=2;
+        TryInt Value;
+        IF Value<0 OR Value>255 THEN
+            TPErase;
+            TPWrite "Value must bigger 0 or smaller 255!";
+            WaitUntil FALSE;
+        ENDIF
+        ArtNetChannels{Channel}:=Value;
+    ERROR
+        TEST ERRNO
+        CASE ERR_NOTINTVAL:
+            TPErase;
+            IF nPZ=1 THEN
+                TPWrite "Channel muste be int.";
+            ENDIF
+            IF nPZ=2 THEN
+                TPWrite "Value must be int.";
+            ENDIF
+            WaitUntil FALSE;
+        DEFAULT:
+            RaiseToUser\BreakOff;
+        ENDTEST
+    ENDPROC
+
+    !
+    !***********************************************************
+    ! Procedure: ArtNet_ClearChannels
+    !
+    ! Description:
+    ! Sets the value of one channel to 0 (channel buffer)
+    ! if \All is used all channels in the buffer will be set to 0
+    !
+    !
+    ! Channel range: 1 - 512
+    ! Value range:   0 - 255
+    !
+    ! Notes:
+    !   This procedure does not transmit an ArtDMX packet.
+    !   Call ArtNet_Send to transmit the updated channel data.
+    !***********************************************************
+    !
+    PROC ArtNet_ClearChannels(num Channel\switch All)
+        !
+        VAR bool bNotInt:=FALSE;
+        !
+        IF Channel<1 OR Channel>ArtNetMaxChannels AND (NOT Present(All)) THEN
+            TPErase;
+            TPWrite "Channel must be bigger or equal 1 and smaller or equal "+ValToStr(ArtNetMaxChannels);
+            WaitUntil FALSE;
+        ENDIF
+        !
+        TryInt Channel;
+        !
+        IF bNotInt THEN
+            TPErase;
+            TPWrite "num Channel must be int!";
+            WaitUntil FALSE;
+        ENDIF
+        !
+        IF NOT Present(All) THEN
+            ArtNetChannels{Channel}:=0;
+        ELSE
+            FOR i FROM 1 TO ArtNetMaxChannels DO
+                ArtNetChannels{i}:=0;
+            ENDFOR
+        ENDIF
+        !
+    ERROR
+        TEST ERRNO
+        CASE ERR_NOTINTVAL:
+            bNotInt:=TRUE;
+            TRYNEXT;
+        DEFAULT:
+            RaiseToUser\BreakOff;
+        ENDTEST
+    ENDPROC
+
+    !
+    !***********************************************************
+    ! Procedure: ArtNet_Send
+    !
+    ! Description:
+    !   Generates and transmits an ArtDMX packet containing
+    !   the current DMX channel values.
+    !
+    ! Optional arguments:
+    !   \Universe
+    !       Art-Net Port-Address (0 - 32767).
+    !       Default: 0
+    !   \IP_Address:
+    !       You can give a different IP-Address then you setup
+    !       with the ArtNet_Init procedure, to send data to
+    !       more then 1 ArtNet-Node without needing more then
+    !       one socket.
+    !
+    ! Requirements:
+    !   The Art-Net socket must be initialized before calling
+    !   this procedure.
+    !
+    ! Examples:
+    !   ArtNet_Send;
+    !   ArtNet_Send \Universe:=1;
+    !   ArtNet_Send \Universe:=256;
+    !
+    ! Notes:
+    !   All universes share the same internal channel buffer.
+    !   UDP does not provide delivery confirmation.
+    !***********************************************************
+    !
+    PROC ArtNet_Send(\num Universe\string IP_Address)
+        !
+        VAR bool bNotInt:=FALSE;
+        VAR bool bUniverseUsed:=FALSE;
+        VAR string sIP_Address;
+        !
+        bUniverseUsed:=Present(Universe);
+        !
+        IF Present(IP_Address) THEN
+            sIP_Address:=IP_Address;
+        ELSE
+            sIP_Address:=ArtNetIpAdress;
+        ENDIF
+        !
+        IF Present(Universe) THEN
+            IF Universe<ArtNetMinUniverse OR Universe>ArtNetMaxUniverse THEN
+                TPErase;
+                TPWrite "Universe must be bigger or equal 0 and smaller or equal "+ValToStr(ArtNetMaxUniverse);
+                WaitUntil FALSE;
+            ENDIF
+            !
+            TryInt Universe;
+            IF bNotInt THEN
+                TPErase;
+                TPWrite "num Universe must be int!";
+                WaitUntil FALSE;
+            ENDIF
+        ENDIF
+        ! Copy UDP-ArtNet-Header
+        FOR i FROM 1 TO 18 DO
+            ArtNetPacket{i}:=ArtNetHeader{i};
+        ENDFOR
+        ! Copy Channel-Data
+        FOR i FROM 1 TO ArtNetMaxChannels DO
+            ArtNetPacket{18+i}:=ArtNetChannels{i};
+        ENDFOR
+        ! Set universe adress
+        IF bUniverseUsed THEN
+            ArtNetPacket{ArtNetIndexUniverse1}:=Universe MOD 256;
+            ArtNetPacket{ArtNetIndexUniverse2}:=Universe DIV 256;
+        ENDIF
+        !
+        IF NOT RobOS() THEN
+            TPErase;
+            TPWrite "Stopped on debugging purposes.";
+            TPWrite "Only if robot controller is virtual controller!";
+            WaitTime 2;
+            Stop;
+        ENDIF
+        !
+        SocketSendTo ArtNetSocket,sIP_Address,ArtNetPort\Data:=ArtNetPacket;
+        !
+    ERROR
+        TEST ERRNO
+        CASE ERR_NOTINTVAL:
+            bNotInt:=TRUE;
+            TRYNEXT;
+        CASE ERR_SOCK_CLOSED:
+            ArtNet_Init ArtNetIpAdress;
+            RETRY;
+        DEFAULT:
+            RaiseToUser\BreakOff;
+        ENDTEST
+    ENDPROC
+
+    ! Example snippet
+    PROC ArtNet_Test()
+
+        ArtNet_Init "192.168.0.1";
+
+        ArtNet_SetChannel 1,0;
+        ArtNet_SetChannel 2,135;
+        ArtNet_SetChannel 3,10;
+        ArtNet_SetChannel 6,255;
+
+        ArtNet_Send\Universe:=0;
+
+        WaitTime 5;
+
+        ArtNet_SetChannel 6,10;
+        ArtNet_SetChannel 1,0;
+        ArtNet_SetChannel 2,0;
+        ArtNet_Send\Universe:=0\IP_Address:="192.168.0.2";
+
+        WaitTime 1;
+
+        ArtNet_Close;
+
+    ENDPROC
+
+    !
+ENDMODULE
