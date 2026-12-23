@@ -1,4 +1,4 @@
-*.sys  linguist-language=RAPID
-*.mod  linguist-language=RAPID
-*.sysx linguist-language=RAPID
-*.modx linguist-language=RAPID
+*.sys  linguist-language=RAPID linguist-detectable=true
+*.mod  linguist-language=RAPID linguist-detectable=true
+*.sysx linguist-language=RAPID linguist-detectable=true
+*.modx linguist-language=RAPID linguist-detectable=true
